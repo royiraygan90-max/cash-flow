@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { HEBREW_MONTHS_FULL } from "@/lib/hebrewDates";
-import { isSubscriptionInRange } from "@/lib/subscriptionRange";
+import { chargesInMonth, isSubscriptionInRange, monthlyAmount } from "@/lib/subscriptionRange";
 
 export type Insight = {
   id: string;
@@ -148,7 +148,7 @@ export async function computeInsights(userId: string): Promise<Insight[]> {
       targetMonthIdx = currentMonthIdx === 11 ? 0 : currentMonthIdx + 1;
     }
 
-    if (!isSubscriptionInRange(sub, targetYear, targetMonthIdx)) continue;
+    if (!chargesInMonth(sub, targetYear, targetMonthIdx)) continue;
 
     const daysInTargetMonth = new Date(targetYear, targetMonthIdx + 1, 0).getDate();
     const clampedDay = Math.min(sub.dayOfMonth, daysInTargetMonth);
@@ -186,10 +186,10 @@ export async function computeInsights(userId: string): Promise<Insight[]> {
 
   if (activeSubsNow.length > 0) {
     const yearlyTotal = Math.round(
-      activeSubsNow.reduce((s, sub) => s + sub.amount, 0) * 12
+      activeSubsNow.reduce((s, sub) => s + monthlyAmount(sub), 0) * 12
     );
     const largest = activeSubsNow.reduce(
-      (max, sub) => (sub.amount > max.amount ? sub : max),
+      (max, sub) => (monthlyAmount(sub) > monthlyAmount(max) ? sub : max),
       activeSubsNow[0]
     );
     insights.push({
@@ -197,7 +197,7 @@ export async function computeInsights(userId: string): Promise<Insight[]> {
       variant: "info",
       icon: "savings",
       title: `המנויים שלך מסתכמים ל-${yearlyTotal.toLocaleString("he-IL")} ₪ בשנה`,
-      text: `הכי גדול: ${largest.name} (₪${Math.round(largest.amount).toLocaleString("he-IL")}/חודש). שווה לבדוק אם הכל בשימוש.`,
+      text: `הכי גדול: ${largest.name} (₪${Math.round(monthlyAmount(largest)).toLocaleString("he-IL")}/חודש). שווה לבדוק אם הכל בשימוש.`,
     });
   }
 

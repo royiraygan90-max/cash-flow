@@ -15,8 +15,10 @@ export async function POST() {
   const monthStart = new Date(year, month, 1);
   const monthEnd = new Date(year, month + 1, 1);
 
+  // Subscriptions synced from home-hub are not charged from here: each charge already
+  // arrives as a synced expense, so booking them again would count it twice.
   const activeSubscriptions = (
-    await prisma.subscription.findMany({ where: { userId: user.id, isActive: true } })
+    await prisma.subscription.findMany({ where: { userId: user.id, isActive: true, source: null } })
   ).filter((sub) => isSubscriptionInRange(sub, year, month));
 
   let inserted = 0;

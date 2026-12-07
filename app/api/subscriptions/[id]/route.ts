@@ -23,6 +23,9 @@ export async function PUT(
   try {
     const existing = await prisma.subscription.findFirst({ where: { id: params.id, userId: user.id } });
     if (!existing) return NextResponse.json({ error: "Not found" }, { status: 404 });
+    if (existing.source) {
+      return NextResponse.json({ error: "Managed in home-hub" }, { status: 409 });
+    }
 
     const updated = await prisma.subscription.update({
       where: { id: params.id },
@@ -53,6 +56,9 @@ export async function DELETE(
   try {
     const existing = await prisma.subscription.findFirst({ where: { id: params.id, userId: user.id } });
     if (!existing) return NextResponse.json({ error: "Not found" }, { status: 404 });
+    if (existing.source) {
+      return NextResponse.json({ error: "Managed in home-hub" }, { status: 409 });
+    }
 
     await prisma.subscription.delete({ where: { id: params.id } });
     return NextResponse.json({ success: true });

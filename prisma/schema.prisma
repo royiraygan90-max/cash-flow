@@ -75,9 +75,23 @@ model Subscription {
   endMonth   DateTime?
   createdAt  DateTime  @default(now())
 
+  // 1 = every month, 2 = every other month, … counted from startMonth. Only home-hub
+  // subscriptions use more than 1; `amount` is one charge, so the monthly cost is amount / this.
+  intervalMonths Int @default(1)
+
+  // Set for subscriptions that arrive from another app (source "home-hub", externalId = that
+  // app's subscription id), so a re-send updates the same row. Their charges reach the
+  // transaction list as synced expenses, so they are never auto-applied from here.
+  source     String?
+  externalId String?
+
+  // A variable bill (electricity, water): `amount` is a forecast, not a fixed charge
+  isEstimate Boolean @default(false)
+
   userId String
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  @@unique([userId, source, externalId])
   @@index([userId])
 }
 
