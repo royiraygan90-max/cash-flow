@@ -36,10 +36,10 @@ export async function GET() {
   rows.push("");
 
   rows.push("SUBSCRIPTIONS");
-  rows.push(['"Name"', '"Amount"', '"Day of Month"', '"Category"', '"Active"'].join(","));
+  rows.push(['"Name"', '"Amount"', '"Day of Month"', '"Category"', '"Active"', '"Every N months"', '"Source"'].join(","));
 
   for (const s of subscriptions) {
-    rows.push([s.name, s.amount, s.dayOfMonth, s.category, s.isActive ? "כן" : "לא"].map(cell).join(","));
+    rows.push([s.name, s.amount, s.dayOfMonth, s.category, s.isActive ? "כן" : "לא", s.intervalMonths, s.source ?? ""].map(cell).join(","));
   }
 
   const csv = rows.join("\r\n");

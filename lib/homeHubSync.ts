@@ -34,6 +34,22 @@ export type IncomingShift = {
  */
 export type ShiftWindow = { from: string; to: string; items: IncomingShift[] };
 
+/** One of home-hub's subscriptions, already reduced to this user's share of a single charge. */
+export type IncomingSubscription = {
+  externalId: string;
+  name: string;
+  amount: number;
+  dayOfMonth: number;
+  category: string;
+  /** 1 = every month, 2 = every other month, … */
+  intervalMonths: number;
+  /** "YYYY-MM"; both set = limited period (inclusive), both null = open-ended */
+  startMonth: string | null;
+  endMonth: string | null;
+  /** A variable bill whose amount is a forecast */
+  estimate: boolean;
+};
+
 export type SyncRequest = {
   upserts: IncomingExpense[];
   deletes: string[];
@@ -42,6 +58,8 @@ export type SyncRequest = {
   shifts: ShiftWindow | null;
   /** Every charge home-hub still expects this month; null = this request says nothing about them */
   upcoming: IncomingExpense[] | null;
+  /** Every subscription home-hub has; null = this request says nothing about them */
+  subscriptions: IncomingSubscription[] | null;
 };
 
 export type DuplicateReport = {
@@ -98,6 +116,35 @@ function parseExpense(raw: unknown): IncomingExpense | null {
   };
 }
 
+const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+function parseSubscription(raw: unknown): IncomingSubscription | null {
+  if (!raw || typeof raw !== "object") return null;
+  const s = raw as Record<string, unknown>;
+  if (typeof s.externalId !== "string" || !s.externalId) return null;
+  if (typeof s.name !== "string" || !s.name.trim()) return null;
+  if (typeof s.amount !== "number" || !Number.isFinite(s.amount) || s.amount <= 0) return null;
+  if (typeof s.dayOfMonth !== "number" || !Number.isInteger(s.dayOfMonth) || s.dayOfMonth < 1 || s.dayOfMonth > 31) return null;
+  if (typeof s.category !== "string" || !s.category.trim()) return null;
+  if (typeof s.intervalMonths !== "number" || !Number.isInteger(s.intervalMonths) || s.intervalMonths < 1 || s.intervalMonths > 12) return null;
+  const startMonth = s.startMonth ?? null;
+  const endMonth = s.endMonth ?? null;
+  if (startMonth !== null && (typeof startMonth !== "string" || !MONTH.test(startMonth))) return null;
+  if (endMonth !== null && (typeof endMonth !== "string" || !MONTH.test(endMonth))) return null;
+  if (startMonth !== null && endMonth !== null && endMonth < startMonth) return null;
+  return {
+    externalId: s.externalId,
+    name: s.name.trim().slice(0, 100),
+    amount: s.amount,
+    dayOfMonth: s.dayOfMonth,
+    category: s.category.trim().slice(0, 60),
+    intervalMonths: s.intervalMonths,
+    startMonth,
+    endMonth,
+    estimate: s.estimate === true,
+  };
+}
+
 const CLOCK = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 function parseShiftWindow(raw: unknown): ShiftWindow | null {
@@ -123,7 +170,7 @@ function parseShiftWindow(raw: unknown): ShiftWindow | null {
 /** Returns null when the body isn't a well-formed request. */
 export function parseSyncRequest(body: unknown): SyncRequest | null {
   if (!body || typeof body !== "object") return null;
-  const { upserts = [], deletes = [], dedupe = false, shifts = null, upcoming = null } = body as Record<string, unknown>;
+  const { upserts = [], deletes = [], dedupe = false, shifts = null, upcoming = null, subscriptions = null } = body as Record<string, unknown>;
   if (!Array.isArray(upserts) || !Array.isArray(deletes)) return null;
   if (upserts.length + deletes.length > MAX_BATCH) return null;
 
@@ -142,12 +189,21 @@ export function parseSyncRequest(body: unknown): SyncRequest | null {
     expected = items as IncomingExpense[];
   }
 
+  let subs: IncomingSubscription[] | null = null;
+  if (subscriptions !== null) {
+    if (!Array.isArray(subscriptions) || subscriptions.length > MAX_BATCH) return null;
+    const items = subscriptions.map(parseSubscription);
+    if (items.some((e) => e === null)) return null;
+    subs = items as IncomingSubscription[];
+  }
+
   return {
     upserts: parsed as IncomingExpense[],
     deletes: deletes as string[],
     dedupe: dedupe === true,
     shifts: window,
     upcoming: expected,
+    subscriptions: subs,
   };
 }
 
@@ -320,6 +376,82 @@ export async function applyShiftWindow(userId: string, window: ShiftWindow) {
   // What is left was synced earlier but is no longer on the calendar
   const stale = Array.from(byExternalId.values()).map((s) => s.id);
   const removed = stale.length ? await prisma.shift.deleteMany({ where: { id: { in: stale } } }) : { count: 0 };
+
+  return { created, updated, deleted: removed.count, skipped };
+}
+
+export type SubscriptionLookalike = { externalId: string; name: string; existingId: string };
+
+const monthStart = (ym: string | null) => (ym ? new Date(`${ym}-01`) : null);
+const sameTime = (a: Date | null, b: Date | null) => (a?.getTime() ?? null) === (b?.getTime() ?? null);
+const normalize = (name: string) => name.trim().toLowerCase();
+
+/**
+ * Makes the home-hub subscriptions match `items` exactly: creates and updates the listed ones and
+ * removes the rest (paused, ended or deleted there). Subscriptions entered by hand are never touched,
+ * and a listed one with the same name as one entered by hand is skipped and reported rather than
+ * counted twice in the monthly total. Their charges arrive as expenses, so nothing is charged from here.
+ */
+export async function applySubscriptionList(userId: string, items: IncomingSubscription[]) {
+  const [synced, manual] = await Promise.all([
+    prisma.subscription.findMany({ where: { userId, source: HOME_HUB_SOURCE } }),
+    prisma.subscription.findMany({ where: { userId, source: null }, select: { id: true, name: true } }),
+  ]);
+  const byExternalId = new Map(synced.map((s) => [s.externalId, s]));
+  const manualByName = new Map(manual.map((s) => [normalize(s.name), s.id]));
+
+  let created = 0;
+  let updated = 0;
+  const skipped: SubscriptionLookalike[] = [];
+
+  for (const item of items) {
+    const fields = {
+      name: item.name,
+      amount: item.amount,
+      dayOfMonth: item.dayOfMonth,
+      category: item.category,
+      intervalMonths: item.intervalMonths,
+      startMonth: monthStart(item.startMonth),
+      endMonth: monthStart(item.endMonth),
+      isEstimate: item.estimate,
+      isActive: true,
+    };
+
+    const existing = byExternalId.get(item.externalId);
+    if (existing) {
+      byExternalId.delete(item.externalId);
+      const same =
+        existing.name === fields.name &&
+        existing.amount === fields.amount &&
+        existing.dayOfMonth === fields.dayOfMonth &&
+        existing.category === fields.category &&
+        existing.intervalMonths === fields.intervalMonths &&
+        existing.isEstimate === fields.isEstimate &&
+        existing.isActive &&
+        sameTime(existing.startMonth, fields.startMonth) &&
+        sameTime(existing.endMonth, fields.endMonth);
+      if (!same) {
+        await prisma.subscription.update({ where: { id: existing.id }, data: fields });
+        updated++;
+      }
+      continue;
+    }
+
+    const lookalike = manualByName.get(normalize(item.name));
+    if (lookalike) {
+      skipped.push({ externalId: item.externalId, name: item.name, existingId: lookalike });
+      continue;
+    }
+
+    await prisma.subscription.create({
+      data: { ...fields, userId, source: HOME_HUB_SOURCE, externalId: item.externalId },
+    });
+    created++;
+  }
+
+  // What is left was synced earlier but is no longer listed
+  const stale = Array.from(byExternalId.values()).map((s) => s.id);
+  const removed = stale.length ? await prisma.subscription.deleteMany({ where: { id: { in: stale } } }) : { count: 0 };
 
   return { created, updated, deleted: removed.count, skipped };
 }

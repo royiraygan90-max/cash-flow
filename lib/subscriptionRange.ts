@@ -41,3 +41,22 @@ export function getSubValidityStatus(
   if (nowKey > endKey) return { kind: "ended", endKey, total };
   return { kind: "active-limited", current: nowKey - startKey + 1, total };
 }
+
+/** What a subscription costs per month on average (a 360 charge every two months is 180). */
+export function monthlyAmount(sub: { amount: number; intervalMonths?: number }): number {
+  return sub.intervalMonths && sub.intervalMonths > 1 ? sub.amount / sub.intervalMonths : sub.amount;
+}
+
+/** Whether the subscription charges in this month: in its period and, if it is every N months, on its cycle. */
+export function chargesInMonth(
+  sub: { startMonth: Date | string | null; endMonth: Date | string | null; intervalMonths?: number },
+  year: number,
+  monthIdx: number // 0-indexed
+): boolean {
+  if (!isSubscriptionInRange(sub, year, monthIdx)) return false;
+  const interval = sub.intervalMonths ?? 1;
+  if (interval <= 1) return true;
+  if (!sub.startMonth) return false; // an every-N-months cycle counts from a first month
+  const s = new Date(sub.startMonth);
+  return (year * 12 + monthIdx - (s.getFullYear() * 12 + s.getMonth())) % interval === 0;
+}

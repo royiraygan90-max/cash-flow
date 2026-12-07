@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback } from "react";
 import { CATEGORY_COLORS, DEFAULT_CATEGORY_COLOR } from "@/lib/categoryColors";
 import Icon from "@/app/components/Icon";
 import ModalPortal from "@/app/components/ModalPortal";
-import { getSubValidityStatus, isSubscriptionInRange } from "@/lib/subscriptionRange";
+import { getSubValidityStatus, isSubscriptionInRange, monthlyAmount } from "@/lib/subscriptionRange";
 import { HEBREW_MONTHS_FULL } from "@/lib/hebrewDates";
 
 interface Subscription {
@@ -16,6 +16,11 @@ interface Subscription {
   isActive: boolean;
   startMonth: string | null;
   endMonth: string | null;
+  intervalMonths: number;
+  /** "home-hub" for a subscription synced from the household app; null when entered here */
+  source: string | null;
+  /** A variable bill: the amount is a forecast */
+  isEstimate: boolean;
 }
 
 interface FormData {
@@ -67,6 +72,8 @@ function SubscriptionRow({
   const c = CATEGORY_COLORS[sub.category] ?? DEFAULT_CATEGORY_COLOR;
   const status = getSubValidityStatus(sub, new Date());
   const isEnded = status.kind === "ended";
+  // Managed in home-hub: changing it here would just be overwritten by the next sync
+  const synced = sub.source !== null;
 
   return (
     <div
@@ -103,6 +110,8 @@ function SubscriptionRow({
         </p>
         <p style={{ fontSize: 11, color: "#6b7785", fontFamily: "Rubik, sans-serif", marginTop: 2 }}>
           {`כל ה-${sub.dayOfMonth} לחודש`}
+          {sub.intervalMonths > 1 && ` · כל ${sub.intervalMonths} חודשים`}
+          {sub.isEstimate && " · משוער"}
           {status.kind === "active-limited" && ` · תשלום ${status.current}/${status.total}`}
           {status.kind === "upcoming" && sub.startMonth && ` · מתחיל ב-${shortMonthLabel(sub.startMonth)}`}
           {status.kind === "ended" && sub.endMonth && ` · הסתיים ב-${shortMonthLabel(sub.endMonth)}`}
@@ -114,7 +123,7 @@ function SubscriptionRow({
         dir="ltr"
         style={{ fontSize: 14, fontWeight: 600, color: "#ff8f8f", fontFamily: "Rubik, sans-serif", flexShrink: 0 }}
       >
-        −₪{sub.amount.toLocaleString("he-IL")}
+        {sub.isEstimate ? "~" : ""}−₪{sub.amount.toLocaleString("he-IL")}
       </span>
 
       {/* Toggle */}
@@ -132,6 +141,22 @@ function SubscriptionRow({
           }}
         >
           הסתיים
+        </span>
+      ) : synced ? (
+        <span
+          title="מנוי משותף מהבית — מוצג כאן בחלק שלך (חצי)"
+          style={{
+            background: "rgba(129,140,248,.12)",
+            border: "1px solid rgba(129,140,248,.3)",
+            color: "#818cf8",
+            borderRadius: 99,
+            padding: "4px 10px",
+            fontSize: 11,
+            fontFamily: "Rubik, sans-serif",
+            flexShrink: 0,
+          }}
+        >
+          מהבית
         </span>
       ) : (
         <button
@@ -154,7 +179,7 @@ function SubscriptionRow({
       )}
 
       {/* Edit */}
-      <button
+      {!synced && <button
         onClick={onEdit}
         className="opacity-100 md:opacity-0 md:group-hover:opacity-100"
         style={{ background: "none", border: "none", cursor: "pointer", color: "#5c6776", padding: 4, display: "flex", alignItems: "center", transition: "color 0.1s" }}
@@ -162,10 +187,10 @@ function SubscriptionRow({
         onMouseLeave={(e) => (e.currentTarget.style.color = "#5c6776")}
       >
         <Icon name="edit" size={16} />
-      </button>
+      </button>}
 
       {/* Delete */}
-      {confirm ? (
+      {synced ? null : confirm ? (
         <div style={{ display: "flex", gap: 6, alignItems: "center", flexShrink: 0 }}>
           <button onClick={onDelete} style={{ background: "none", border: "none", cursor: "pointer", color: "#ff6b6b", fontSize: 12, fontFamily: "Rubik, sans-serif", padding: 0 }}>כן</button>
           <button onClick={() => setConfirm(false)} style={{ background: "none", border: "none", cursor: "pointer", color: "#5c6776", fontSize: 12, padding: 0 }}>לא</button>
@@ -284,10 +309,13 @@ export default function SubscriptionsPage() {
   const now = new Date();
   const currentSubs = subscriptions.filter((s) => getSubValidityStatus(s, now).kind !== "ended");
   const endedSubs   = subscriptions.filter((s) => getSubValidityStatus(s, now).kind === "ended");
-  const activeTotal = currentSubs
-    .filter((s) => s.isActive && isSubscriptionInRange(s, now.getFullYear(), now.getMonth()))
-    .reduce((sum, s) => sum + s.amount, 0);
-  const yearlyTotal = activeTotal * 12;
+  // The fixed monthly cost: every active subscription's monthly average (a charge every two
+  // months counts half), the household's ones at the user's own share.
+  const counted = currentSubs.filter((s) => s.isActive && isSubscriptionInRange(s, now.getFullYear(), now.getMonth()));
+  const round2 = (n: number) => Math.round(n * 100) / 100;
+  const activeTotal = round2(counted.reduce((sum, s) => sum + monthlyAmount(s), 0));
+  const homeTotal = round2(counted.filter((s) => s.source !== null).reduce((sum, s) => sum + monthlyAmount(s), 0));
+  const yearlyTotal = round2(activeTotal * 12);
 
   const pillRow: React.CSSProperties = {
     background: "#11151b",
@@ -334,7 +362,7 @@ export default function SubscriptionsPage() {
         }}
       >
         <p style={{ fontSize: 12, color: "#7c8896", marginBottom: 8, fontFamily: "Rubik, sans-serif" }}>
-          סה״כ הוצאות מנויים
+          סה״כ הוצאות קבועות
         </p>
         <p
           dir="ltr"
@@ -345,6 +373,11 @@ export default function SubscriptionsPage() {
         <p style={{ fontSize: 12, color: "#6b7785", marginTop: 6, fontFamily: "Rubik, sans-serif" }}>
           לחודש · <span dir="ltr">₪{yearlyTotal.toLocaleString("he-IL")}</span> לשנה
         </p>
+        {homeTotal > 0 && (
+          <p style={{ fontSize: 12, color: "#6b7785", marginTop: 4, fontFamily: "Rubik, sans-serif" }}>
+            מזה <span dir="ltr">₪{homeTotal.toLocaleString("he-IL")}</span> מהבית (החלק שלך)
+          </p>
+        )}
       </div>
 
       {/* List card */}

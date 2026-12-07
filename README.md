@@ -41,6 +41,13 @@ this month and hasn't booked yet (the rent on the 10th, seen on the 2nd). They a
 `home-hub-upcoming` row is removed, so a charge disappears from here the moment home-hub books the real one (which arrives as an ordinary
 `home-hub` expense), is paused, or is deleted. Omit `upcoming` to leave them alone.
 
+Request body also takes `subscriptions: [{ externalId, name, amount, dayOfMonth, category, intervalMonths, startMonth, endMonth, estimate }]`:
+every subscription home-hub has (`amount` is this user's share of one charge, `startMonth`/`endMonth` are `"YYYY-MM"` or null, `estimate` marks a variable
+bill). They are stored as `Subscription` rows with `source = "home-hub"` and shown on the subscriptions page with a "מהבית" badge, read-only, and they
+count in its "סה״כ הוצאות קבועות" total (a charge every N months counts as `amount / N` a month). The list is the whole truth: listed ones are created or
+updated and every other `home-hub` subscription is removed (paused, ended or deleted there). They are never auto-applied from here, because each charge already arrives as an
+ordinary `home-hub` expense. A listed subscription with the same name as one entered by hand is skipped and reported, not counted twice. Omit `subscriptions` to leave them alone.
+
 Work shifts come the same way, from home-hub's calendar. `shifts` is a whole window of days
 (`from` inclusive, `to` exclusive) with every shift home-hub has in it: `{ externalId, date, startTime: "HH:MM", endTime: "HH:MM" }`.
 The window is reconciled: shifts are created or updated (hours, Shabbat hours and pay are worked out here, exactly as for a shift
